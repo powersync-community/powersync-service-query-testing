@@ -19,3 +19,8 @@ node query-bucket-parameters.mjs
 
 Each file has parameters that can be tweaked to change the number of documents and data distributions.
 
+The database may be dropped before generating data, or keep the existing database to add more data.
+
+Note that the client itself can add overhead to query performance. For maximum throughput:
+1. Use a recent NodeJS version (tested on Node v24.1.0).
+2. Run the query scripts multiple times concurrently.
