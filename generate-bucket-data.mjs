@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'crypto';
+import { faker } from '@faker-js/faker';
 import { MongoClient, ObjectId, Long, UUID } from 'mongodb';
 
 // ----------------------------------------------
@@ -110,21 +111,161 @@ function buildAliasSampler(weights) {
   };
 }
 
-const payloadCache = new Map();
-function getPayload(size) {
-  let cached = payloadCache.get(size);
-  if (!cached) {
-    cached = 'a'.repeat(size);
-    payloadCache.set(size, cached);
+const WORD_POOL_SIZE = 512;
+let wordPool;
+
+function getWordPool() {
+  if (!wordPool) {
+    wordPool = Array.from({ length: WORD_POOL_SIZE }, () => {
+      const word = faker.lorem.word().toLowerCase().replace(/[^a-z]/g, '');
+      return word.length > 0 ? word : 'data';
+    });
   }
-  return cached;
+  return wordPool;
+}
+
+const NOTES_FIELD_PREFIX = ',"notes":"';
+const NOTES_FIELD_SUFFIX = '"}';
+const NOTES_OVERHEAD = NOTES_FIELD_PREFIX.length + NOTES_FIELD_SUFFIX.length - 1;
+
+function buildFillerText(targetLength) {
+  if (targetLength <= 0) {
+    return '';
+  }
+  const parts = [];
+  let length = 0;
+  const pool = getWordPool();
+  while (length < targetLength) {
+    const word = pool[randomInt(0, pool.length - 1)];
+    const next = parts.length === 0 ? word : ` ${word}`;
+    parts.push(next);
+    length += next.length;
+  }
+  let out = parts.join('');
+  if (length > targetLength) {
+    out = out.slice(0, targetLength);
+  }
+  return out;
+}
+
+function buildCompactPayload() {
+  const firstName = faker.person.firstName();
+  const lastName = faker.person.lastName();
+  const createdAt = faker.date.recent({ days: 365 });
+  return {
+    id: faker.string.uuid(),
+    name: `${firstName} ${lastName}`,
+    status: faker.helpers.arrayElement(['new', 'active', 'paused', 'closed']),
+    amount: faker.number.float({ min: 1, max: 2000, multipleOf: 0.01 }),
+    created_at: createdAt.toISOString().slice(0, 10)
+  };
+}
+
+function buildStandardPayload() {
+  const firstName = faker.person.firstName();
+  const lastName = faker.person.lastName();
+  const createdAt = faker.date.past({ years: 3 });
+  const updatedAt = faker.date.between({ from: createdAt, to: new Date() });
+  return {
+    id: faker.string.uuid(),
+    customer: {
+      first_name: firstName,
+      last_name: lastName,
+      email: faker.internet.email({ firstName, lastName }),
+      phone: faker.phone.number()
+    },
+    account: {
+      type: faker.helpers.arrayElement(['free', 'pro', 'enterprise']),
+      tier: faker.helpers.arrayElement(['gold', 'silver', 'bronze']),
+      active: faker.datatype.boolean()
+    },
+    status: faker.helpers.arrayElement(['new', 'processing', 'completed', 'cancelled']),
+    amount: faker.number.float({ min: 5, max: 10000, multipleOf: 0.01 }),
+    currency: faker.finance.currencyCode(),
+    created_at: createdAt.toISOString(),
+    updated_at: updatedAt.toISOString(),
+    tags: faker.helpers.uniqueArray(() => faker.word.sample(), randomInt(2, 6))
+  };
+}
+
+function buildLargePayload() {
+  const firstName = faker.person.firstName();
+  const lastName = faker.person.lastName();
+  const createdAt = faker.date.past({ years: 5 });
+  const updatedAt = faker.date.between({ from: createdAt, to: new Date() });
+  const lineItemCount = randomInt(2, 8);
+  const lineItems = Array.from({ length: lineItemCount }, () => ({
+    sku: faker.string.alphanumeric({ length: 10 }).toUpperCase(),
+    name: faker.commerce.productName(),
+    qty: faker.number.int({ min: 1, max: 6 }),
+    unit_price: faker.number.float({ min: 2, max: 500, multipleOf: 0.01 })
+  }));
+
+  return {
+    id: faker.string.uuid(),
+    customer: {
+      first_name: firstName,
+      last_name: lastName,
+      email: faker.internet.email({ firstName, lastName }),
+      phone: faker.phone.number(),
+      company: faker.company.name()
+    },
+    account: {
+      plan: faker.helpers.arrayElement(['free', 'starter', 'pro', 'enterprise']),
+      status: faker.helpers.arrayElement(['active', 'past_due', 'trialing']),
+      region: faker.location.countryCode()
+    },
+    address: {
+      line1: faker.location.streetAddress(),
+      city: faker.location.city(),
+      state: faker.location.state({ abbreviated: true }),
+      postal_code: faker.location.zipCode(),
+      country: faker.location.country()
+    },
+    order: {
+      number: faker.number.int({ min: 100000, max: 999999 }),
+      subtotal: faker.number.float({ min: 20, max: 5000, multipleOf: 0.01 }),
+      tax: faker.number.float({ min: 1, max: 500, multipleOf: 0.01 }),
+      total: faker.number.float({ min: 20, max: 6000, multipleOf: 0.01 }),
+      currency: faker.finance.currencyCode(),
+      line_items: lineItems
+    },
+    metrics: {
+      score: faker.number.float({ min: 0, max: 100, multipleOf: 0.01 }),
+      attempts: faker.number.int({ min: 1, max: 20 }),
+      latency_ms: faker.number.int({ min: 50, max: 2000 })
+    },
+    status: faker.helpers.arrayElement(['new', 'processing', 'completed', 'failed', 'cancelled']),
+    created_at: createdAt.toISOString(),
+    updated_at: updatedAt.toISOString()
+  };
+}
+
+function buildPayloadBase(targetBytes) {
+  if (targetBytes <= 450) {
+    return buildCompactPayload();
+  }
+  if (targetBytes <= 2000) {
+    return buildStandardPayload();
+  }
+  return buildLargePayload();
 }
 
 function buildDataString(targetBytes) {
-  const overhead = 8; // {"v":""}
-  const payloadSize = Math.max(0, targetBytes - overhead);
-  const payload = getPayload(payloadSize);
-  return `{"v":"${payload}"}`;
+  const base = buildPayloadBase(targetBytes);
+  const baseJson = JSON.stringify(base);
+  const baseBytes = Buffer.byteLength(baseJson, 'utf8');
+  if (baseBytes >= targetBytes) {
+    return baseJson;
+  }
+
+  const fillerLength = targetBytes - baseBytes - NOTES_OVERHEAD;
+  if (fillerLength <= 0) {
+    return baseJson;
+  }
+
+  const filler = buildFillerText(fillerLength);
+  return `${baseJson.slice(0, -1)}${NOTES_FIELD_PREFIX}${filler}${NOTES_FIELD_SUFFIX}`;
 }
 
 function pickDataSize() {
@@ -241,6 +382,7 @@ async function main() {
   // });
 
   const runId = randomBytes(6).toString('hex');
+  faker.seed(Number.parseInt(runId.slice(0, 8), 16));
   const existingCount = await bucketData.countDocuments({ '_id.g': GROUP_ID });
 
   const bucketSizes = buildBucketSizes(TOTAL_BUCKET_DATA_DOCS);
@@ -273,6 +415,7 @@ async function main() {
     const sourceKey = uuidFromString(rowId);
     const dataSize = pickDataSize();
     const data = buildDataString(dataSize);
+    const dataBytes = Buffer.byteLength(data, 'utf8');
 
     const doc = {
       _id: {
@@ -291,7 +434,7 @@ async function main() {
 
     opId += 1;
     batch.push(doc);
-    batchBytes += dataSize + 200;
+    batchBytes += dataBytes + 200;
 
     if (batch.length >= BATCH_MAX_DOCS || batchBytes >= BATCH_MAX_BYTES) {
       await bucketData.insertMany(batch, { ordered: false });
